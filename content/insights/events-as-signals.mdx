@@ -1,0 +1,62 @@
+---
+title: "Smart contract events are operational signals"
+description: "Logs are not documentation. How topics, ABIs, and missing events determine what a monitoring system can honestly say."
+category: "Smart Contract Security"
+published: "2026-11-11"
+author: "OrionTrustLabs Engineering"
+related:
+  - partial-visibility
+  - permissions-and-proxies
+---
+
+Security reviews talk about events as a developer convenience: they make indexers possible, they show up in the UI, they cost gas. Operations has a stricter reading. An event is a claim the contract chose to publish about its own state transition. A monitor that treats the claim as the transition will be wrong in both directions. It will miss changes that were not announced, and it will over-trust announcements that were.
+
+## What a log actually is
+
+On the EVM, a log is an address, a list of topics, a data blob, and a position in a transaction. The first topic is usually the signature hash of the event. The rest of the indexed arguments are topics. Everything else is data. None of this is self-describing. Decoding requires an ABI, and the ABI has to be the one that matches the code that emitted the log.
+
+```solidity
+event RoleGranted(
+    bytes32 indexed role,
+    address indexed account,
+    address indexed sender
+);
+```
+
+That declaration is enough to filter and decode when the code is the code you think it is. It says nothing about whether the role is one your runbook cares about. The security-relevant step is the mapping from `role` to an authority you have decided is sensitive. The event will not do that mapping for you.
+
+## Events are a subset
+
+Several ordinary transitions are easy to under-monitor because they are unevenly announced.
+
+Some proxies emit `Upgraded`. Some do not, or emit it from a contract the watcher is not subscribed to. Reading the implementation slot is the check. The event is a hint that the slot may have moved.
+
+Token transfers are thoroughly logged by well-behaved tokens and optionally logged by everything else. A system that assumes ERC-20 `Transfer` covers internal accounting will miss share price changes, debt, and escrow that never emitted a transfer to the outside.
+
+Pauses are sometimes a bool in storage with an event, and sometimes a mode integer with a different name in every codebase. Subscribing to the string “Paused” is not a control.
+
+The practical rule is dull: use events where the contract promises them and the promise has held, and read state where the promise is missing or has been broken before. Keep the undecoded log either way. An ABI mismatch often arrives in the same upgrade that the event was meant to announce.
+
+## Signal versus noise is a local decision
+
+A liquid market emits an enormous number of swap logs. Almost all of them are the protocol working. A role grant on the pool’s admin might happen twice a year. A monitor that ranks by count will page on swaps and stay quiet on the grant. The fix is not a smarter threshold on volume. It is a declaration that authority events and parameter events are in a different class from flow, even when flow is where the money is visibly moving.
+
+<Note>
+Volume, uniqueness, and “anomaly” are not used as synonyms for risk in this note. A rare event can be routine maintenance. A common event can be the incident. Classification belongs to the protocol model.
+</Note>
+
+## What the record should preserve
+
+If an event is going to be used as an operational signal, the stored object should keep enough to disagree with it later:
+
+- the raw topics and data, not only the decoded struct
+- the ABI version used to decode
+- the address that emitted, and the implementation address if it differs
+- the transaction and log index, so the record can be fetched again
+- whether the block is still inside the reorg window you care about
+
+Without those, a corrected decoder cannot be distinguished from a rewritten past. Security work that cannot show its inputs is not reviewable.
+
+## A small habit
+
+When a contract is added to a monitoring scope, write down the events you intend to trust and the state you intend to read because you do not trust an event. Review that list at the next upgrade, not during the incident that proves it was stale. The list is the control. The subscription is only the implementation.

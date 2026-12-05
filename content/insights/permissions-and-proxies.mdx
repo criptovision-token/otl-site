@@ -1,0 +1,49 @@
+---
+title: "Permissions, proxies, and the changes that matter"
+description: "Authority on-chain is a graph of roles, owners, timelocks, and implementation pointers. Monitoring has to follow the graph, not a single owner address."
+category: "Protocol Intelligence"
+published: "2026-11-18"
+author: "OrionTrustLabs Engineering"
+related:
+  - events-as-signals
+  - ingestion-path
+---
+
+Most serious protocol incidents that are not simple price moves pass through authority. Someone could upgrade, someone could set a parameter, someone could move a reserve, because a role or an implementation pointer allowed it. The public conversation then focuses on the transaction that moved the funds. The earlier transaction, the one that changed who was allowed to act, is the one a monitor should have been built for.
+
+## Authority is not one variable
+
+A codebase might have an `owner`, an access-control role, a guardian that can pause but not upgrade, a timelock that must queue the upgrade, and a proxy admin that is a different contract from the one users call. Any one of those can change without the others moving. Watching `OwnershipTransferred` on the token and ignoring the proxy admin is a common way to feel covered.
+
+The model that matches the code is a small graph:
+
+- which addresses users and other contracts call
+- which addresses hold the implementation or the module table
+- which roles exist, and which of them can change parameters, pause, or move assets
+- which of those actions must pass through a timelock, and what the delay is
+
+The graph is protocol-specific. A template that assumes “owner plus proxy” will mis-describe a diamond, a governor, or a module router. The cost of specificity is the point. A wrong graph produces confident alerts about the wrong object.
+
+## Proxies change the meaning of an address
+
+The address in the integration document often stays stable for years while the code behind it does not. Monitoring the address as if it were the code is the mistake.
+
+There are a few patterns worth handling explicitly, without claiming this is a full taxonomy. Transparent and UUPS proxies keep an implementation slot. Beacons move the implementation for many proxies at once, so the interesting event may be on the beacon. Diamond-style or router-style systems add and replace modules; the surface area is the table, not a single slot.
+
+A practical check is: when the implementation or the module set changes, the ABI assumed by the decoder may have changed too. Treat the upgrade as a change of interpretation, not only as a new address to display. Keep decoding with the previous ABI only as a fallback that is labeled as a fallback.
+
+## Timelocks are part of the signal
+
+A well-run protocol queues sensitive calls. That queue is a gift to a monitor and is often ignored because the execution, days later, is what looks like the “real” transaction. The queue is when the team still has time. The record should connect `CallScheduled` (or the local equivalent) to the eventual execution, including the target, the calldata selector, and the predecessor if the timelock uses one. A scheduled call that is cancelled is also a change. Silence after a schedule is not the same as “nothing happened,” but it is not an execution either. The states have to stay distinct.
+
+## What “matters” cannot be global
+
+A role named `DEFAULT_ADMIN_ROLE` matters on the contract that guards a vault and may be irrelevant on a peripheral helper. A parameter setter may be more sensitive than the owner of a token that has renounced nothing of operational importance. Importance is a property of the position in the graph, assigned by people who know the system, stored next to the role so a later reader can see why the alert fired.
+
+<Note>
+This is a modeling note. It does not rate live protocols, and it does not imply that OrionTrustLabs has indexed any particular admin graph.
+</Note>
+
+## A review question
+
+Pick one contract you would hate to see upgraded on a Friday. Write the address that is actually allowed to upgrade it, and the address that is allowed to change that address. If the second one is not in the same monitoring scope as the first, the scope is a diagram of the happy path, not of the authority.

@@ -1,0 +1,38 @@
+---
+title: "Finality, reorganizations, and what a monitor has to assume"
+description: "A technical note on confirmation depth, reorgs, and why a monitoring record has to say whether it can still be undone. Not an experimental result."
+category: "Research"
+published: "2026-12-02"
+author: "OrionTrustLabs Engineering"
+related:
+  - ingestion-path
+  - partial-visibility
+---
+
+This is an engineering note on chain properties that are already well known. It is filed under Research because the question is conceptual. It does not report a measurement, a new attack, or a result from an OrionTrustLabs dataset. There is no such dataset to report.
+
+## Finality is a policy, then a mechanism
+
+People say “final” as if it were a bit on the block. On some networks a block is finalized by an explicit consensus rule after a period of time. On others, the practical assurance is probabilistic: more blocks have been built on top, and a reversal becomes expensive. A monitoring system that collapses both cases into a boolean called `final` without recording why will not be able to explain itself when the assumption fails.
+
+The assumption should be stored as configuration per source: what the pipeline treats as deep enough to notify, and which consensus signal, if any, it is willing to treat as stronger than depth. Changing the number is an operational decision. Hiding the number inside client code is how two consumers disagree about the same transaction.
+
+## Reorgs are ordinary until they are not
+
+Short reorganizations are part of normal operation on chains that allow them. A log that was at height N can disappear or move. Any record written from that log has to be reversible while it sits inside the configured window. The implementation can delete, mark, or rewrite. It cannot leave the old row looking as settled as a row from last month.
+
+Deep reorganizations, outside the window you chose, are different. They are rare and they are exactly the case your confirmation policy said you would not handle automatically. The honest behavior is to surface them as a pipeline incident: which range moved, which notifications already left the building, which consumers need a correction. Quietly updating the row and hoping nobody saw the alert is how trust in the record ends.
+
+## The user-visible consequence
+
+An alert that does not say whether it can still be undone will be treated as a fact. Engineers will act. If the transaction vanishes, the monitor looks unreliable, even though it was the chain behaving as specified. The field can be as simple as a depth and a flag. The discipline is to keep the flag until the policy says otherwise, including in the API object, not only in an internal table.
+
+## What not to assume across chains
+
+A multi-chain record is not one clock. A transfer representation on chain B is not finalized because chain A has moved on, and a fast block time is not a shorter reorg window unless the consensus actually makes it so. Correlation keys — message identifiers, nonces — connect observations. They do not transfer finality from one source to another.
+
+The same caution applies to RPC providers. Two nodes can disagree at the head. A monitor that does not pin its reads to a block hash will sometimes decode a log against a different parent than the one it stored. Including the block hash on the record is cheap and is the difference between “the chain reorged” and “our two providers diverged.”
+
+## A conservative default
+
+Until a source has an explicit finality gadget you have decided to trust, treat confirmation as depth, make the depth visible, and keep recent records marked reversible. Publish nothing that implies a universal settlement time. If a number is ever attached to a chain in this project, it will be because that chain is actually supported and the number is a stated policy, not because a diagram needed a label.

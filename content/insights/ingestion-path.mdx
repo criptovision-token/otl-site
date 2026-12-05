@@ -1,0 +1,56 @@
+---
+title: "Sketching an event-driven ingestion path"
+description: "A concrete, non-benchmarked sketch of how logs become normalized records: subscribe, decode, confirm, and fan out, with the failure modes kept visible."
+category: "Engineering"
+published: "2026-11-25"
+author: "OrionTrustLabs Engineering"
+related:
+  - events-as-signals
+  - finality-and-reorgs
+---
+
+This is a design sketch for an ingestion path aimed at EVM logs. It is not a benchmark, not a repository, and not a description of a deployed OrionTrustLabs service. The point is to make the stages and their failure modes explicit enough to argue about.
+
+<IngestionSketch />
+
+## Subscribe, but keep a cursor
+
+A websocket of new heads is a convenience. It is not a source of truth. The source of truth is a cursor: chain, block, and the last log index accepted in that block. When the socket stalls, the process resumes from the cursor with a range request. When the socket and the cursor disagree, the disagreement is logged as lag, not papered over by waiting.
+
+Backfill uses the same decoder as the live path. Two code paths are how a historical row and a live row end up with different field names for the same event.
+
+## Decode with a version
+
+Filtering by address and topic is cheap and should happen before a general decode. The ABI is chosen from a version pinned to the implementation, not from “whatever the explorer returned this morning.” If no ABI matches, store the raw log and a decode error. Do not drop it and do not guess a signature from a public database without labeling the guess as unverified.
+
+```text
+identity = chainId + ":" + transactionHash + ":" + logIndex
+```
+
+That identity is the idempotency key. Reprocessing a range must overwrite the same record or no-op, not insert a sibling.
+
+## Confirm before you fan out alerts
+
+The normalized record can be written as soon as it is decoded, marked reversible. Alerting and any external fan-out wait until the block is outside the confirmation depth chosen for that chain. The depth is configuration. It is not a property of the word “final.” Chains differ, and a sketch that hard-codes a single number is already wrong. See the note on [finality and reorgs](/insights/finality-and-reorgs).
+
+A reorg before confirmation rewrites or removes the reversible record. A reorg deeper than the configured depth is an operational incident for the pipeline itself and should be visible as such, not silently reconciled.
+
+## Fan-out is not a second parser
+
+The object written to storage is the object handed to a later API or notification channel. Downstream systems do not get a “friendlier” variant that drops the raw topics. If a consumer needs a smaller view, it is a projection with a name, not an unofficial fork of the schema.
+
+Schema changes are versioned. Adding a field is tolerable. Changing the meaning of `kind` is a break, even if the JSON still parses.
+
+## What this sketch refuses to hide
+
+- Lag between the source head and the cursor.
+- Ranges that failed and have not been retried.
+- Decode errors by address and ABI version.
+- Records still inside the reorg window.
+- Deliveries that did not leave the process.
+
+A path that cannot show these is not event-driven. It is best-effort, and best-effort is how on-call engineers lose an afternoon.
+
+<Note>
+No throughput, latency, or chain coverage is stated here because none has been measured for a production deployment. The sketch is a way to talk about structure.
+</Note>
